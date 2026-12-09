@@ -90,9 +90,8 @@ DEFAULT_SETTINGS = {
     # Force demo data even if a token is present.
     "demo": os.getenv("GEX_DEMO", "").lower() in ("1", "true", "yes"),
     "settings_version": 2,
-    # Telegram alert: near-expiry call GEX vs put GEX imbalance (see backend/alerts.py)
-    "telegram_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
-    "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", ""),
+    # Telegram alert: near-expiry call GEX vs put GEX imbalance (see backend/alerts.py).
+    # Bot token + chat ID live only in the server's .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID).
     "alerts_enabled": True,
     "alert_ratio": 2.0,
 }

@@ -212,13 +212,11 @@ export function Integrations({ symbols, onSaved }) {
 /* ---------------- Telegram alerts ---------------- */
 function TelegramCard() {
   const [a, setA] = useState(null)
-  const [token, setToken] = useState('')
-  const [chat, setChat] = useState('')
   const [ratio, setRatio] = useState(2)
   const [msg, setMsg] = useState(null)
   const [busy, setBusy] = useState(false)
 
-  const load = (d) => { setA(d); setChat(d.chat_id || ''); setRatio(d.ratio) }
+  const load = (d) => { setA(d); setRatio(d.ratio) }
   useEffect(() => { api('alerts').then(load).catch((e) => setMsg({ ok: false, message: e.message })) }, [])
   if (!a) return null
 
@@ -230,11 +228,10 @@ function TelegramCard() {
   const save = (patch) => run(async () => {
     const d = await apiPost('alerts', patch)
     load(d)
-    setToken('')
     return { ok: true, message: 'Saved.' }
   })
   const fmtT = (t) => new Date(t * 1000).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
-  const on = a.enabled && a.has_token && a.chat_id
+  const on = a.enabled && a.configured
 
   return (
     <div className="card" style={{ marginBottom: 20 }}>
@@ -249,28 +246,17 @@ function TelegramCard() {
         </span>
       </div>
       <div style={{ marginTop: 20 }}>
-        <div className="field" style={{ maxWidth: 520 }}>
-          <label>Bot token {a.has_token && <span className="mono">(saved: {a.token_hint})</span>}</label>
-          <input type="password" autoComplete="off" placeholder="123456789:AA…" value={token} onChange={(e) => setToken(e.target.value)} />
-        </div>
-        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-          <div className="field" style={{ width: 220 }}>
-            <label>Chat ID</label>
-            <input value={chat} onChange={(e) => setChat(e.target.value)} placeholder="123456789 or -100…" />
-          </div>
-          <div className="field" style={{ width: 160 }}>
-            <label>Ratio (×)</label>
-            <input type="number" step="0.1" min="1.1" max="20" value={ratio} onChange={(e) => setRatio(Number(e.target.value))} />
-          </div>
+        <div className="field" style={{ width: 160 }}>
+          <label>Ratio (×)</label>
+          <input type="number" step="0.1" min="1.1" max="20" value={ratio} onChange={(e) => setRatio(Number(e.target.value))} />
         </div>
         <label className="toggle" style={{ marginBottom: 14 }}>
           <input type="checkbox" checked={a.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
           Send alerts
         </label>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button className="btn primary" disabled={busy} onClick={() => save({ token, chat_id: chat, ratio })}>Save</button>
-          <button className="btn" disabled={busy || !a.has_token || !a.chat_id} onClick={() => run(() => apiPost('alerts/test', {}))}>Send test message</button>
-          {a.has_token && <button className="btn" disabled={busy} onClick={() => save({ clear_token: true })}>Remove token</button>}
+          <button className="btn primary" disabled={busy} onClick={() => save({ ratio })}>Save</button>
+          <button className="btn" disabled={busy || !a.configured} onClick={() => run(() => apiPost('alerts/test', {}))}>Send test message</button>
         </div>
         {msg && <div className={`notice ${msg.ok ? 'ok' : 'err'}`} style={{ marginTop: 14 }}>{msg.message}</div>}
         {a.last_error && <div className="notice err" style={{ marginTop: 14 }}>Last send failed: {a.last_error}</div>}
@@ -287,7 +273,7 @@ function TelegramCard() {
         <div className="muted" style={{ marginTop: 16, fontSize: 13, lineHeight: 1.6 }}>
           Checked on every refresh of each polled market's nearest expiry while it is open. After an alert, the same side alerts again
           only once the ratio has dropped below {(ratio * 0.9).toFixed(1)}× and at least 15 min have passed; a flip to the other side alerts at once.
-          The token is stored on the server only and never shown again in full.
+          {a.configured ? 'Telegram bot is set up on the server.' : 'Telegram bot not set up on the server yet.'}
         </div>
       </div>
     </div>

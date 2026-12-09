@@ -124,7 +124,6 @@ class Engine:
     def public_settings(self) -> dict:
         s = dict(self.settings)
         tok = s.pop("access_token", "")
-        s.pop("telegram_token", None)  # never sent to the browser (see alert_settings for a hint)
         s["has_token"] = bool(tok)
         s["token_hint"] = f"{tok[:6]}••••{tok[-4:]}" if tok else ""
         s["token_expires"] = token_expiry(tok) if tok else None
@@ -247,22 +246,14 @@ class Engine:
             log.warning("alert check %s failed: %s", board.get("symbol"), e)
 
     def alert_settings(self) -> dict:
-        s, tok = self.settings, self.settings.get("telegram_token", "")
+        s = self.settings
         return {"enabled": bool(s.get("alerts_enabled")), "ratio": float(s.get("alert_ratio") or 2.0),
-                "chat_id": s.get("telegram_chat_id", ""), "has_token": bool(tok),
-                "token_hint": f"{tok[:4]}••••{tok[-4:]}" if tok else "",
-                "recent": self.alerts.recent[-10:][::-1], "last_error": self.alerts.last_error}
+                "configured": self.alerts.configured(), "recent": self.alerts.recent[-10:][::-1],
+                "last_error": self.alerts.last_error}
 
     def update_alert_settings(self, patch: dict) -> dict:
-        """Alert settings change without rebuilding the Dhan client (unlike reconfigure)."""
+        """On/off and ratio only (bot credentials come from the server's .env). No Dhan client rebuild."""
         s = self.settings
-        tok = (patch.get("token") or "").strip()
-        if tok and "•" not in tok:
-            s["telegram_token"] = tok
-        if patch.get("clear_token"):
-            s["telegram_token"] = ""
-        if "chat_id" in patch:
-            s["telegram_chat_id"] = str(patch["chat_id"]).strip()
         if "enabled" in patch:
             s["alerts_enabled"] = bool(patch["enabled"])
         if "ratio" in patch:

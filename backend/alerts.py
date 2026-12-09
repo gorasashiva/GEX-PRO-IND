@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime
@@ -63,13 +64,19 @@ class Alerts:
         STATE_FILE.write_text(json.dumps({"state": self.state, "recent": self.recent}))
 
     @staticmethod
-    def configured(s: dict) -> bool:
-        return bool(s.get("telegram_token") and s.get("telegram_chat_id"))
+    def _creds() -> tuple[str, str]:
+        # only from the environment (.env on the server): never stored in settings or sent to the browser
+        return os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(), os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+    @classmethod
+    def configured(cls, s: dict | None = None) -> bool:
+        return all(cls._creds())
 
     async def send(self, s: dict, text: str) -> None:
+        token, chat = self._creds()
         async with httpx.AsyncClient(timeout=10) as c:
-            r = await c.post(f"https://api.telegram.org/bot{s['telegram_token']}/sendMessage",
-                             json={"chat_id": s["telegram_chat_id"], "text": text, "parse_mode": "HTML",
+            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                             json={"chat_id": chat, "text": text, "parse_mode": "HTML",
                                    "disable_web_page_preview": True})
         if r.status_code != 200:
             try:

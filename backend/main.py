@@ -285,8 +285,8 @@ async def post_alerts(patch: dict):
 @app.post("/api/alerts/test")
 async def test_alert():
     s = engine.settings
-    if not engine.alerts.configured(s):
-        raise HTTPException(400, "Save the bot token and chat ID first")
+    if not engine.alerts.configured():
+        raise HTTPException(400, "Telegram is not configured on the server (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID in .env)")
     sym = (s.get("poll_symbols") or ["NIFTY"])[0]
     try:
         exp = await engine.nearest_expiry(sym)
