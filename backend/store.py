@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import sqlite3
+import struct
 import threading
+import zlib
+from array import array
 from datetime import datetime
 
 from config import DB_FILE, IST
@@ -19,7 +22,56 @@ CREATE TABLE IF NOT EXISTS strikes (
   call_gex REAL, put_gex REAL, call_oi REAL, put_oi REAL
 );
 CREATE INDEX IF NOT EXISTS ix_strike ON strikes(snap_id, strike);
+-- compact form: all strikes of one snapshot packed + zlib'd into one row (~4x smaller than `strikes`)
+CREATE TABLE IF NOT EXISTS snap_strikes (snap_id INTEGER PRIMARY KEY, data BLOB NOT NULL);
 """
+
+STRIKE_KEYS = ("strike", "call_gex", "put_gex", "call_oi", "put_oi")
+_HDR = struct.Struct("<BH")  # format version, strike count
+_V_F32, _V_F64 = 1, 2  # GEX as float32 (7 significant digits) / float64 when OI isn't whole
+
+
+def pack_strikes(rows: list[tuple]) -> bytes:
+    """rows: (strike, call_gex, put_gex, call_oi, put_oi), any order.
+    Strikes are stored as delta-coded paise and OI as integers, both exact; GEX as float32."""
+    rows = sorted(rows)
+    n = len(rows)
+    k, cg, pg, co, po = zip(*rows) if rows else ((),) * 5
+    exact = all(x == round(x) for x in co + po) and all(x * 100 == round(x * 100) for x in k)
+    if not exact:  # never seen so far; keep everything as float64 rather than round anything
+        body = b"".join(array("d", c).tobytes() for c in (k, cg, pg, co, po))
+        return zlib.compress(_HDR.pack(_V_F64, n) + body, 6)
+    ks = [round(x * 100) for x in k]
+    deltas = [ks[0]] + [ks[i] - ks[i - 1] for i in range(1, n)] if n else []
+    body = (array("q", deltas).tobytes() + array("f", cg).tobytes() + array("f", pg).tobytes()
+            + array("q", [round(x) for x in co]).tobytes() + array("q", [round(x) for x in po]).tobytes())
+    return zlib.compress(_HDR.pack(_V_F32, n) + body, 6)
+
+
+def unpack_strikes(blob: bytes) -> list[tuple]:
+    """Inverse of pack_strikes: [(strike, call_gex, put_gex, call_oi, put_oi)] sorted by strike."""
+    raw = zlib.decompress(blob)
+    ver, n = _HDR.unpack_from(raw)
+    off = _HDR.size
+
+    def take(code):
+        nonlocal off
+        a = array(code)
+        a.frombytes(raw[off: off + n * a.itemsize])
+        off += n * a.itemsize
+        return a
+
+    if ver == _V_F64:
+        k, cg, pg, co, po = (take("d") for _ in range(5))
+    else:
+        d = take("q")
+        acc, k = 0, []
+        for x in d:
+            acc += x
+            k.append(acc / 100)
+        cg, pg = take("f"), take("f")
+        co, po = [float(x) for x in take("q")], [float(x) for x in take("q")]
+    return list(zip(k, cg, pg, co, po))
 
 KEEP_STRIKES = 40  # strikes stored each side of spot
 
@@ -57,9 +109,9 @@ class Store:
                  lv["put_support"]["strike"] if lv["put_support"] else None, src),
             )
             sid = cur.lastrowid
-            self.db.executemany(
-                "INSERT INTO strikes VALUES (?,?,?,?,?,?)",
-                [(sid, s["strike"], s["call_gex"], s["put_gex"], s["call_oi"], s["put_oi"]) for s in strikes],
+            self.db.execute(
+                "INSERT INTO snap_strikes VALUES (?,?)",
+                (sid, pack_strikes([(s["strike"], s["call_gex"], s["put_gex"], s["call_oi"], s["put_oi"]) for s in strikes])),
             )
             self.db.commit()
 
@@ -70,9 +122,18 @@ class Store:
         with self.lock:
             return self.db.execute(q, args).fetchone()
 
+    def _rows(self, snap_id) -> list[tuple]:
+        """(strike, call_gex, put_gex, call_oi, put_oi) sorted by strike; packed form first, old row form as fallback.
+        Caller holds self.lock."""
+        b = self.db.execute("SELECT data FROM snap_strikes WHERE snap_id=?", (snap_id,)).fetchone()
+        if b:
+            return unpack_strikes(b[0])
+        return self.db.execute("SELECT strike, call_gex, put_gex, call_oi, put_oi FROM strikes"
+                               " WHERE snap_id=? ORDER BY strike", (snap_id,)).fetchall()
+
     def strikes_of(self, snap_id) -> dict[float, tuple[float, float]]:
         with self.lock:
-            rows = self.db.execute("SELECT strike, call_gex, put_gex FROM strikes WHERE snap_id=?", (snap_id,)).fetchall()
+            rows = self._rows(snap_id)
         return {r[0]: (r[1], r[2]) for r in rows}
 
     def strikes_at(self, symbol, expiry, day, ts=None, first=False):
@@ -93,13 +154,16 @@ class Store:
         return [dict(zip(keys, r)) for r in rows]
 
     def strike_history(self, symbol, expiry, day, strike):
+        out = []
         with self.lock:
-            rows = self.db.execute(
-                "SELECT s.ts, k.call_gex, k.put_gex, s.spot FROM strikes k JOIN snapshots s ON s.id=k.snap_id"
-                " WHERE s.symbol=? AND s.expiry=? AND s.day=? AND k.strike=? ORDER BY s.ts",
-                (symbol, expiry, day, strike),
-            ).fetchall()
-        return [{"ts": r[0], "call_gex": r[1], "put_gex": r[2], "spot": r[3]} for r in rows]
+            snaps = self.db.execute("SELECT id, ts, spot FROM snapshots WHERE symbol=? AND expiry=? AND day=?"
+                                    " ORDER BY ts", (symbol, expiry, day)).fetchall()
+            for sid, ts, spot in snaps:
+                for k in self._rows(sid):
+                    if k[0] == strike:
+                        out.append({"ts": ts, "call_gex": k[1], "put_gex": k[2], "spot": spot})
+                        break
+        return out
 
     def days(self, symbol, expiry):
         with self.lock:
@@ -135,10 +199,8 @@ class Store:
                 or self.db.execute(q + " ORDER BY ts ASC LIMIT 1", (symbol, expiry, day)).fetchone()
             if not row:
                 return None
-            ks = self.db.execute(
-                "SELECT strike, call_gex, put_gex, call_oi, put_oi FROM strikes WHERE snap_id=? ORDER BY strike", (row[0],)
-            ).fetchall()
+            ks = self._rows(row[0])
         keys = ("id", "ts", "spot", "call_gex", "put_gex", "net_gex", "hvl", "cr", "ps", "src")
         snap = dict(zip(keys, row))
-        snap["strikes"] = [dict(zip(("strike", "call_gex", "put_gex", "call_oi", "put_oi"), k)) for k in ks]
+        snap["strikes"] = [dict(zip(STRIKE_KEYS, k)) for k in ks]
         return snap

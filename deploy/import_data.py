@@ -60,6 +60,9 @@ def main(src_path: str) -> None:
             f"FROM src.snapshots s JOIN temp.m ON m.old = s.id",
             (offset,),
         )
+        if db.execute("SELECT 1 FROM src.sqlite_master WHERE name='snap_strikes'").fetchone():
+            db.execute("INSERT INTO main.snap_strikes (snap_id, data) SELECT p.snap_id + ?, p.data "
+                       "FROM src.snap_strikes p JOIN temp.m ON m.old = p.snap_id", (offset,))
         cur = db.execute(
             f"INSERT INTO main.strikes (snap_id, {', '.join(strike_cols)}) "
             f"SELECT t.snap_id + ?, {', '.join('t.' + c for c in strike_cols)} "
@@ -67,7 +70,7 @@ def main(src_path: str) -> None:
             (offset,),
         )
     n_days, first, last = db.execute("SELECT COUNT(DISTINCT day), MIN(day), MAX(day) FROM main.snapshots").fetchone()
-    print(f"Imported {new} of {total} snapshots ({total - new} already here), {cur.rowcount} strike rows.")
+    print(f"Imported {new} of {total} snapshots ({total - new} already here), {cur.rowcount} old-format strike rows (plus packed ones).")
     print(f"Server now has {n_days} recorded days, {first} → {last}.")
     db.close()
 

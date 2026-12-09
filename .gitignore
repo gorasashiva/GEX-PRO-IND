@@ -12,3 +12,4 @@ GEX India.app/
 image*.png
 ios/**/xcuserdata/
 ios/**/*.xcuserstate
+exports/

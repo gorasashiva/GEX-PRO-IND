@@ -94,6 +94,14 @@ Run it on a small cloud server to use it from every device (phone, laptop, table
 
 **Logs:** `journalctl -u gex -f`
 
+**Data size:**
+- Recordings are stored compressed: about 15 MB per trading day for all five markets, roughly 3.5 GB a year.
+- A database recorded with an older version shrinks with `sudo systemctl stop gex && .venv/bin/python deploy/compact_db.py && sudo systemctl start gex`. It checks every snapshot before it deletes anything.
+
+**Export for Excel, pandas or backtests:** `.venv/bin/python deploy/export_data.py [SYMBOL|ALL] [from-day] [to-day]` writes gzipped CSVs to `exports/`. It gives one levels file and one per-strike file per day.
+
+**Copy recordings from another machine:** `bash deploy/push-data.sh ubuntu@<ip> key.pem [remote_dir]`
+
 **Security:**
 - With `APP_PASSWORD` set, every API call and WebSocket needs a login. Sessions last 30 days.
 - 5 wrong passwords lock that IP out for 5 minutes.
