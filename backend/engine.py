@@ -258,8 +258,8 @@ class Engine:
             s["alerts_enabled"] = bool(patch["enabled"])
         if "ratio" in patch:
             r = float(patch["ratio"])
-            if not 1.1 <= r <= 20:
-                raise ValueError("ratio must be between 1.1 and 20")
+            if not 2 <= r <= 20:
+                raise ValueError("ratio must be between 2 and 20")
             s["alert_ratio"] = r
         save_settings(s)
         return self.alert_settings()

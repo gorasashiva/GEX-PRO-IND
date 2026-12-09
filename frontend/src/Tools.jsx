@@ -248,7 +248,7 @@ function TelegramCard() {
       <div style={{ marginTop: 20 }}>
         <div className="field" style={{ width: 160 }}>
           <label>Ratio (×)</label>
-          <input type="number" step="0.1" min="1.1" max="20" value={ratio} onChange={(e) => setRatio(Number(e.target.value))} />
+          <input type="number" step="0.1" min="2" max="20" value={ratio} onChange={(e) => setRatio(Number(e.target.value))} />
         </div>
         <label className="toggle" style={{ marginBottom: 14 }}>
           <input type="checkbox" checked={a.enabled} onChange={(e) => save({ enabled: e.target.checked })} />

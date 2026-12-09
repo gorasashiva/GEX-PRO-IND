@@ -89,7 +89,7 @@ class Alerts:
         """Call with every fresh near-expiry board while the market is open."""
         if not s.get("alerts_enabled") or not self.configured(s):
             return
-        ratio = float(s.get("alert_ratio") or 2.0)
+        ratio = max(2.0, float(s.get("alert_ratio") or 2.0))  # never alert below 2x
         c, p = board["totals"]["call_gex"], board["totals"]["put_gex"]
         if c <= 0 or p <= 0:
             return
@@ -108,6 +108,8 @@ class Alerts:
         if st.get("last_side") == side and now - st["t"] < COOLDOWN:
             return
         x = r if side == "calls" else 1 / r
+        if x < ratio:  # belt and braces: nothing under the threshold is ever sent
+            return
         try:
             await self.send(s, self.message(board, side, x))
         except Exception as e:  # network / bad token: log it, try again on the next board

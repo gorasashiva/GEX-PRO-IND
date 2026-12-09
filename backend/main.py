@@ -287,16 +287,11 @@ async def test_alert():
     s = engine.settings
     if not engine.alerts.configured():
         raise HTTPException(400, "Telegram is not configured on the server (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID in .env)")
-    sym = (s.get("poll_symbols") or ["NIFTY"])[0]
+    ratio = float(s.get("alert_ratio") or 2.0)
+    text = (f"🧪 <b>GEX India: Telegram connected</b>\n"
+            f"This is a test, not an alert. Alerts are sent only when near-expiry call GEX is at least "
+            f"{ratio:g}× put GEX, or put GEX at least {ratio:g}× call GEX.")
     try:
-        exp = await engine.nearest_expiry(sym)
-        b = engine.boards.get((sym, exp))
-        if b:
-            c, p = b["totals"]["call_gex"], b["totals"]["put_gex"]
-            side, x = ("calls", c / p) if c >= p else ("puts", p / c)
-            text = "🧪 <b>Test alert</b>: the next message like this is real.\n\n" + engine.alerts.message(b, side, x)
-        else:
-            text = "🧪 <b>Test alert</b> from GEX India: Telegram is connected."
         await engine.alerts.send(s, text)
     except Exception as e:
         raise HTTPException(502, str(e))
