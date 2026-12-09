@@ -269,6 +269,40 @@ async def post_settings(patch: dict):
     return result
 
 
+@app.get("/api/alerts")
+async def get_alerts():
+    return engine.alert_settings()
+
+
+@app.post("/api/alerts")
+async def post_alerts(patch: dict):
+    try:
+        return engine.update_alert_settings(patch)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/alerts/test")
+async def test_alert():
+    s = engine.settings
+    if not engine.alerts.configured(s):
+        raise HTTPException(400, "Save the bot token and chat ID first")
+    sym = (s.get("poll_symbols") or ["NIFTY"])[0]
+    try:
+        exp = await engine.nearest_expiry(sym)
+        b = engine.boards.get((sym, exp))
+        if b:
+            c, p = b["totals"]["call_gex"], b["totals"]["put_gex"]
+            side, x = ("calls", c / p) if c >= p else ("puts", p / c)
+            text = "🧪 <b>Test alert</b>: the next message like this is real.\n\n" + engine.alerts.message(b, side, x)
+        else:
+            text = "🧪 <b>Test alert</b> from GEX India: Telegram is connected."
+        await engine.alerts.send(s, text)
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    return {"ok": True, "message": "Sent. Check Telegram."}
+
+
 @app.middleware("http")
 async def cache_headers(request, call_next):
     """index.html must always be revalidated (it names the current build's chunks);

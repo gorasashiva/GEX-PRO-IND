@@ -165,6 +165,8 @@ export function Integrations({ symbols, onSaved }) {
         </div>
       </div>
 
+      <TelegramCard />
+
       <div className="card">
         <div style={{ fontSize: 20, fontWeight: 600, marginBottom: 14 }}>Engine settings</div>
         <div className="field">
@@ -202,6 +204,91 @@ export function Integrations({ symbols, onSaved }) {
         <button className="btn primary" disabled={busy} onClick={() => save({
           poll_symbols: s.poll_symbols, lot_sizes: s.lot_sizes, oi_in_contracts: s.oi_in_contracts, demo: s.demo, risk_free_rate: s.risk_free_rate,
         })}>Save settings</button>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Telegram alerts ---------------- */
+function TelegramCard() {
+  const [a, setA] = useState(null)
+  const [token, setToken] = useState('')
+  const [chat, setChat] = useState('')
+  const [ratio, setRatio] = useState(2)
+  const [msg, setMsg] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = (d) => { setA(d); setChat(d.chat_id || ''); setRatio(d.ratio) }
+  useEffect(() => { api('alerts').then(load).catch((e) => setMsg({ ok: false, message: e.message })) }, [])
+  if (!a) return null
+
+  const run = async (fn) => {
+    setBusy(true)
+    setMsg(null)
+    try { setMsg(await fn()) } catch (e) { setMsg({ ok: false, message: e.message }) } finally { setBusy(false) }
+  }
+  const save = (patch) => run(async () => {
+    const d = await apiPost('alerts', patch)
+    load(d)
+    setToken('')
+    return { ok: true, message: 'Saved.' }
+  })
+  const fmtT = (t) => new Date(t * 1000).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const on = a.enabled && a.has_token && a.chat_id
+
+  return (
+    <div className="card" style={{ marginBottom: 20 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <div style={{ fontSize: 22, fontWeight: 600 }}>Telegram alerts</div>
+          <div className="muted">Near-expiry (0DTE) call GEX vs put GEX: alert when one side is {ratio}× the other</div>
+        </div>
+        <span className="status">
+          <span className="dot" style={{ background: on ? (a.last_error ? 'var(--red)' : 'var(--green)') : 'var(--purple)' }} />
+          {on ? (a.last_error ? 'Send failing' : 'On') : 'Off'}
+        </span>
+      </div>
+      <div style={{ marginTop: 20 }}>
+        <div className="field" style={{ maxWidth: 520 }}>
+          <label>Bot token {a.has_token && <span className="mono">(saved: {a.token_hint})</span>}</label>
+          <input type="password" autoComplete="off" placeholder="123456789:AA…" value={token} onChange={(e) => setToken(e.target.value)} />
+        </div>
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+          <div className="field" style={{ width: 220 }}>
+            <label>Chat ID</label>
+            <input value={chat} onChange={(e) => setChat(e.target.value)} placeholder="123456789 or -100…" />
+          </div>
+          <div className="field" style={{ width: 160 }}>
+            <label>Ratio (×)</label>
+            <input type="number" step="0.1" min="1.1" max="20" value={ratio} onChange={(e) => setRatio(Number(e.target.value))} />
+          </div>
+        </div>
+        <label className="toggle" style={{ marginBottom: 14 }}>
+          <input type="checkbox" checked={a.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
+          Send alerts
+        </label>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button className="btn primary" disabled={busy} onClick={() => save({ token, chat_id: chat, ratio })}>Save</button>
+          <button className="btn" disabled={busy || !a.has_token || !a.chat_id} onClick={() => run(() => apiPost('alerts/test', {}))}>Send test message</button>
+          {a.has_token && <button className="btn" disabled={busy} onClick={() => save({ clear_token: true })}>Remove token</button>}
+        </div>
+        {msg && <div className={`notice ${msg.ok ? 'ok' : 'err'}`} style={{ marginTop: 14 }}>{msg.message}</div>}
+        {a.last_error && <div className="notice err" style={{ marginTop: 14 }}>Last send failed: {a.last_error}</div>}
+        {a.recent.length > 0 && (
+          <div style={{ marginTop: 18 }}>
+            <div className="muted" style={{ fontSize: 13, marginBottom: 6 }}>Recent alerts</div>
+            {a.recent.map((r) => (
+              <div key={r.t} className="mono" style={{ fontSize: 13, lineHeight: 1.8 }}>
+                {fmtT(r.t)} · {r.symbol} {r.expiry} · <span className={r.side === 'calls' ? 'green' : 'red'}>{r.side === 'calls' ? 'Calls' : 'Puts'} {r.ratio}×</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="muted" style={{ marginTop: 16, fontSize: 13, lineHeight: 1.6 }}>
+          Checked on every refresh of each polled market's nearest expiry while it is open. After an alert, the same side alerts again
+          only once the ratio has dropped below {(ratio * 0.9).toFixed(1)}× and at least 15 min have passed; a flip to the other side alerts at once.
+          The token is stored on the server only and never shown again in full.
+        </div>
       </div>
     </div>
   )

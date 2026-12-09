@@ -7,6 +7,7 @@ import logging
 import time
 from datetime import date, datetime, time as dtime
 
+from alerts import Alerts
 from config import DATA_DIR, INDICES, IST, is_open, load_settings, save_settings, session_hours
 from demo import DemoClient, _spot as demo_spot
 from dhan import DhanClient, client_id_from_token, token_expiry
@@ -33,6 +34,7 @@ class Engine:
     def __init__(self):
         self.settings = load_settings()
         self.store = Store()
+        self.alerts = Alerts()
         self.client = None
         self.boards: dict[tuple[str, str], dict] = {}
         self.expiry_cache: dict[str, tuple[str, list[str]]] = {}
@@ -122,6 +124,7 @@ class Engine:
     def public_settings(self) -> dict:
         s = dict(self.settings)
         tok = s.pop("access_token", "")
+        s.pop("telegram_token", None)  # never sent to the browser (see alert_settings for a hint)
         s["has_token"] = bool(tok)
         s["token_hint"] = f"{tok[:6]}••••{tok[-4:]}" if tok else ""
         s["token_expires"] = token_expiry(tok) if tok else None
@@ -229,9 +232,46 @@ class Engine:
         board["ts"] = now.timestamp()  # fetch time (drives refresh/staleness)
         if self.mode == "demo" or market_open(symbol):
             self.store.save(board, src=self.mode)
+        if self.mode == "live" and market_open(symbol):
+            asyncio.get_running_loop().create_task(self._alert(board))
         self.boards[(symbol, expiry)] = board
         self.errors.pop(symbol, None)
         return board
+
+    async def _alert(self, board: dict) -> None:
+        """Telegram alert check, near (0DTE) expiry only."""
+        try:
+            if board["expiry"] == await self.nearest_expiry(board["symbol"]):
+                await self.alerts.check(board, self.settings)
+        except Exception as e:
+            log.warning("alert check %s failed: %s", board.get("symbol"), e)
+
+    def alert_settings(self) -> dict:
+        s, tok = self.settings, self.settings.get("telegram_token", "")
+        return {"enabled": bool(s.get("alerts_enabled")), "ratio": float(s.get("alert_ratio") or 2.0),
+                "chat_id": s.get("telegram_chat_id", ""), "has_token": bool(tok),
+                "token_hint": f"{tok[:4]}••••{tok[-4:]}" if tok else "",
+                "recent": self.alerts.recent[-10:][::-1], "last_error": self.alerts.last_error}
+
+    def update_alert_settings(self, patch: dict) -> dict:
+        """Alert settings change without rebuilding the Dhan client (unlike reconfigure)."""
+        s = self.settings
+        tok = (patch.get("token") or "").strip()
+        if tok and "•" not in tok:
+            s["telegram_token"] = tok
+        if patch.get("clear_token"):
+            s["telegram_token"] = ""
+        if "chat_id" in patch:
+            s["telegram_chat_id"] = str(patch["chat_id"]).strip()
+        if "enabled" in patch:
+            s["alerts_enabled"] = bool(patch["enabled"])
+        if "ratio" in patch:
+            r = float(patch["ratio"])
+            if not 1.1 <= r <= 20:
+                raise ValueError("ratio must be between 1.1 and 20")
+            s["alert_ratio"] = r
+        save_settings(s)
+        return self.alert_settings()
 
     def _target_age(self, symbol: str, viewed: bool) -> float:
         if self.mode == "demo":
