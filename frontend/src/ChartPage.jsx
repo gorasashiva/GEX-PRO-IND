@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createChart, CrosshairMode, LineStyle } from 'lightweight-charts'
-import { api, hhmm, hhmmss, inr, num, useVisibleInterval, wsUrl } from './lib.js'
+import { api, hhmm, hhmmss, inr, num, liveSocket, useVisibleInterval } from './lib.js'
 import { BalanceCard, GaugeCard } from './Dashboard.jsx'
 import { GexChain, GexGraph } from './Gex.jsx'
 
@@ -111,7 +111,7 @@ export default function ChartPage({ board, symbol }) {
   // live ticks over WebSocket → update the forming candle (or open the next one) and the EMAs
   useEffect(() => {
     if (replayDay) { setLive({ state: 'off', p: null, t: null }); return }
-    let ws = null, retry = null, alive = true, delay = 1000, lastPaint = 0
+    let alive = true, lastPaint = 0
     const span = interval * 60
     const onTick = (p, t) => {
       const data = bars.current
@@ -136,33 +136,12 @@ export default function ChartPage({ board, symbol }) {
       const now = performance.now()
       if (now - lastPaint > 250) { lastPaint = now; setLive({ state: 'live', p, t }) }
     }
-    const connect = () => {
-      if (!alive) return
-      setLive((l) => ({ ...l, state: 'connecting' }))
-      ws = new WebSocket(wsUrl('/ws/ticks', { symbol, expiry }))
-      ws.onopen = () => { delay = 1000; setLive((l) => ({ ...l, state: 'live' })) }
-      ws.onmessage = (ev) => {
-        let m
-        try { m = JSON.parse(ev.data) } catch { return }
-        if (m.p != null) onTick(m.p, m.t)
-        else if (m.error) setErr(m.error)
-      }
-      ws.onclose = () => {
-        if (!alive) return
-        setLive((l) => ({ ...l, state: 'offline' }))
-        retry = setTimeout(connect, delay)
-        delay = Math.min(delay * 2, 15000)
-      }
-      ws.onerror = () => ws.close()
-    }
-    connect()
-    return () => {
-      alive = false; clearTimeout(retry)
-      if (!ws) return
-      ws.onclose = ws.onmessage = ws.onerror = null
-      if (ws.readyState === WebSocket.CONNECTING) ws.onopen = () => ws.close()
-      else ws.close()
-    }
+    setLive((l) => ({ ...l, state: 'connecting' }))
+    const unsub = liveSocket.sub({ kind: 'ticks', symbol, expiry }, (m) => {
+      if (m.p != null) onTick(m.p, m.t)
+      else if (m.type === 'error') setErr(m.error)
+    }, (up) => setLive((l) => ({ ...l, state: up ? 'live' : 'offline' })))
+    return () => { alive = false; unsub() }
   }, [symbol, interval, replayDay, expiry])
 
   useEffect(() => {

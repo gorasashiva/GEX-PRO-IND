@@ -122,64 +122,170 @@ async def _after(delay: float, q: asyncio.Queue):
     return await q.get()
 
 
-@app.websocket("/ws/board")
-async def board_ws(ws: WebSocket, symbol: str, expiry: str | None = None):
-    """Pushes {"type":"board","board":{...}} whenever the board refreshes, and live spot as
-    {"type":"tick","p":..,"t":..} (at most ~4/s). Being connected marks the board as on screen,
-    which gives it first claim on Dhan's option-chain budget."""
-    await ws.accept()
+# ---------- live streams ----------
+# Each stream pushes JSON fragments ('"type":"board","board":{...}') through `emit`, so the same code
+# serves both the multiplexed /ws socket (one per browser tab) and the older single-purpose sockets.
+
+
+def _err(e: Exception) -> str:
+    return '"type":"error","error":' + dump(getattr(e, "detail", None) or str(e) or type(e).__name__)
+
+
+async def board_stream(symbol: str, expiry: str | None, emit) -> None:
+    """Board on connect and on every refresh, plus live spot ticks (newest every 0.25 s).
+    Being subscribed marks the board as on screen: first claim on Dhan's option-chain budget."""
+    key = await engine.resolve(symbol, expiry)
+    bq = engine.subscribe(key)  # subscribe first so a slow first load still arrives as a push
     try:
-        key = await engine.resolve(symbol, expiry)
-        bq = engine.subscribe(key)  # subscribe first so a slow first load still arrives as a push
         try:
-            text = await engine.board_json(*key)
-            await ws.send_text('{"type":"board","board":' + text + "}")
+            await emit('"type":"board","board":' + await engine.board_json(*key))
         except asyncio.TimeoutError:
-            await ws.send_text('{"type":"loading"}')  # Dhan queue is busy; the board follows when ready
+            await emit('"type":"loading"')  # Dhan queue is busy; the board follows when ready
         tkey = (await engine.target(*key))[:2]
-    except (WebSocketDisconnect, RuntimeError):  # browser left (switched symbol / closed tab) during the first load
-        if "bq" in locals():
-            engine.unsubscribe(key, bq)
-        return
-    except Exception as e:
-        if "bq" in locals():
-            engine.unsubscribe(key, bq)
+        tq = engine.feed.listen(tkey)
+        get_b = asyncio.ensure_future(bq.get())
+        get_t = asyncio.ensure_future(tq.get())
         try:
-            await ws.send_text(dump({"type": "error", "error": getattr(e, "detail", None) or str(e) or type(e).__name__}))
-            await ws.close()
-        except (WebSocketDisconnect, RuntimeError):
+            while True:
+                done, _ = await asyncio.wait({get_b, get_t}, return_when=asyncio.FIRST_COMPLETED)
+                if get_b in done:
+                    await emit('"type":"board","board":' + get_b.result())
+                    get_b = asyncio.ensure_future(bq.get())
+                if get_t in done:
+                    p, t = get_t.result()
+                    await emit(f'"type":"tick","p":{p},"t":{t}')
+                    get_t = asyncio.ensure_future(_after(0.25, tq))  # coalesce bursts, never lose the latest
+        finally:
+            get_b.cancel()
+            get_t.cancel()
+            engine.feed.unlisten(tkey, tq)
+    finally:
+        engine.unsubscribe(key, bq)
+
+
+async def ticks_stream(symbol: str, expiry: str | None, emit) -> None:
+    """Last traded price of the chart's instrument (index, or the MCX future under `expiry`)."""
+    key = (await engine.target(symbol, expiry))[:2]
+    q = engine.feed.listen(key)
+    try:
+        if key in engine.feed.last:
+            p, t = engine.feed.last[key]
+            await emit(f'"type":"tick","p":{p},"t":{t}')
+        while True:
+            p, t = await q.get()
+            await emit(f'"type":"tick","p":{p},"t":{t}')
+            await asyncio.sleep(0.12)  # the queue keeps only the newest tick
+    finally:
+        engine.feed.unlisten(key, q)
+
+
+STREAMS = {"board": board_stream, "ticks": ticks_stream}
+
+
+async def _run_stream(kind: str, symbol: str, expiry: str | None, emit) -> None:
+    try:
+        await STREAMS[kind](symbol, expiry, emit)
+    except (asyncio.CancelledError, WebSocketDisconnect, ClientGone):
+        raise
+    except Exception as e:
+        try:
+            await emit(_err(e))
+        except Exception:
             pass
-        return
-    tq = engine.feed.listen(tkey)
-    recv = asyncio.ensure_future(ws.receive())
-    get_b = asyncio.ensure_future(bq.get())
-    get_t = asyncio.ensure_future(tq.get())
+
+
+class ClientGone(Exception):
+    pass
+
+
+async def _serve_single(ws: WebSocket, kind: str, symbol: str, expiry: str | None) -> None:
+    """Older one-stream-per-socket endpoints: messages are the bare fragment wrapped in {}."""
+    await ws.accept()
+
+    async def emit(frag: str) -> None:
+        try:
+            await ws.send_text("{" + frag + "}")
+        except (WebSocketDisconnect, RuntimeError) as e:
+            raise ClientGone() from e
+
+    task = asyncio.create_task(_run_stream(kind, symbol, expiry, emit))
     try:
         while True:
-            done, _ = await asyncio.wait({recv, get_b, get_t}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
-            if not done:
-                await ws.send_text('{"type":"ping"}')
-                continue
+            recv = asyncio.ensure_future(ws.receive())
+            done, _ = await asyncio.wait({recv, task}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                recv.cancel()
+                break
             if recv in done:
                 if recv.result().get("type") == "websocket.disconnect":
                     break
-                recv = asyncio.ensure_future(ws.receive())
-            if get_b in done:
-                await ws.send_text('{"type":"board","board":' + get_b.result() + "}")
-                get_b = asyncio.ensure_future(bq.get())
-            if get_t in done:
-                p, t = get_t.result()
-                await ws.send_text(dump({"type": "tick", "p": p, "t": t}))
-                # wait 0.25 s before taking the next tick: the queue keeps only the newest, so bursts are
-                # coalesced but the latest price is never lost (the old code dropped it)
-                get_t = asyncio.ensure_future(_after(0.25, tq))
-    except (WebSocketDisconnect, RuntimeError):
+            else:
+                recv.cancel()
+                await emit('"type":"ping"')
+    except (ClientGone, WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        for f in (recv, get_b, get_t):
-            f.cancel()
-        engine.unsubscribe(key, bq)
-        engine.feed.unlisten(tkey, tq)
+        task.cancel()
+
+
+@app.websocket("/ws")
+async def mux_ws(ws: WebSocket):
+    """One socket per browser tab carrying every live stream it needs.
+    Client → {"op":"sub","id":"b1","kind":"board"|"ticks","symbol":"NIFTY","expiry":null}
+             {"op":"unsub","id":"b1"}
+    Server → {"id":"b1","type":"board"|"tick"|"loading"|"error",...}  and {"type":"ping"} every 20 s.
+    Switching symbol is one small message instead of a new connection (a TLS handshake each)."""
+    await ws.accept()
+    lock = asyncio.Lock()
+    tasks: dict[str, asyncio.Task] = {}
+
+    async def send(text: str) -> None:
+        async with lock:
+            try:
+                await ws.send_text(text)
+            except (WebSocketDisconnect, RuntimeError) as e:
+                raise ClientGone() from e
+
+    def start(sid: str, kind: str, symbol: str, expiry: str | None) -> None:
+        old = tasks.pop(sid, None)
+        if old:
+            old.cancel()
+        prefix = "{" + '"id":' + dump(sid) + ","
+
+        async def emit(frag: str) -> None:
+            await send(prefix + frag + "}")
+
+        tasks[sid] = asyncio.create_task(_run_stream(kind, symbol, expiry, emit))
+
+    async def pinger() -> None:
+        while True:
+            await asyncio.sleep(20)
+            await send('{"type":"ping"}')
+
+    ping = asyncio.create_task(pinger())
+    try:
+        while True:
+            m = await ws.receive_json()
+            sid = str(m.get("id", ""))[:40]
+            if m.get("op") == "sub" and m.get("kind") in STREAMS and sid and m.get("symbol"):
+                if len(tasks) >= 20 and sid not in tasks:
+                    continue  # a tab never needs this many; ignore runaway clients
+                start(sid, m["kind"], str(m["symbol"]), m.get("expiry") or None)
+            elif m.get("op") == "unsub":
+                t = tasks.pop(sid, None)
+                if t:
+                    t.cancel()
+    except (WebSocketDisconnect, RuntimeError, ClientGone, ValueError, KeyError):
+        pass
+    finally:
+        ping.cancel()
+        for t in tasks.values():
+            t.cancel()
+
+
+@app.websocket("/ws/board")
+async def board_ws(ws: WebSocket, symbol: str, expiry: str | None = None):
+    await _serve_single(ws, "board", symbol, expiry)
 
 
 @app.get("/api/history")
@@ -222,33 +328,7 @@ async def candles(symbol: str, interval: int = 1, day: str | None = None, expiry
 
 @app.websocket("/ws/ticks")
 async def ticks(ws: WebSocket, symbol: str, expiry: str | None = None):
-    """Live last-traded prices for one chart: {"p": price, "t": epoch seconds}, at most ~8 a second."""
-    await ws.accept()
-    try:
-        key = (await engine.target(symbol, expiry))[:2]
-    except Exception as e:
-        try:
-            await ws.send_json({"error": str(e)})
-            await ws.close()
-        except (WebSocketDisconnect, RuntimeError):
-            pass
-        return
-    q = engine.feed.listen(key)
-    try:
-        if key in engine.feed.last:
-            p, t = engine.feed.last[key]
-            await ws.send_json({"p": p, "t": t})
-        while True:
-            try:
-                p, t = await asyncio.wait_for(q.get(), timeout=15)
-                await ws.send_json({"p": p, "t": t})
-            except asyncio.TimeoutError:
-                await ws.send_json({"ping": time.time(), "feed": engine.feed.state})
-            await asyncio.sleep(0.12)  # coalesce bursts; the queue keeps only the newest tick
-    except (WebSocketDisconnect, RuntimeError):
-        pass
-    finally:
-        engine.feed.unlisten(key, q)
+    await _serve_single(ws, "ticks", symbol, expiry)
 
 
 @app.get("/api/settings")

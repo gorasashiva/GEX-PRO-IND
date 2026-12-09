@@ -155,3 +155,50 @@ export function levelsText(board) {
     `Net GEX ${inr(board.totals.net_gex)} · ${board.totals.regime} gamma`,
   ].filter(Boolean).join('\n')
 }
+
+/* ---------- one WebSocket per tab for every live stream ----------
+ * liveSocket.sub({ kind: 'board' | 'ticks', symbol, expiry }, onMessage, onUp) → unsubscribe()
+ * Switching symbol sends one small message on the open socket instead of opening a new
+ * connection (each new one costs a full TLS handshake, ~0.6 s when the server is far away).
+ * onUp(true/false) reports whether the socket is connected, so callers can fall back to polling. */
+export const liveSocket = (() => {
+  let ws = null, retry = null, delay = 1000, n = 0, idle = null
+  const subs = new Map() // id -> { msg, onMessage, onUp }
+  const send = (obj) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)) }
+  const upAll = (v) => subs.forEach((s) => s.onUp?.(v))
+  const open = () => {
+    clearTimeout(retry)
+    if (ws || !subs.size) return
+    ws = new WebSocket(wsUrl('/ws'))
+    ws.onopen = () => {
+      delay = 1000
+      subs.forEach((s, id) => send({ op: 'sub', id, ...s.msg }))
+      upAll(true)
+    }
+    ws.onmessage = (ev) => {
+      let m
+      try { m = JSON.parse(ev.data) } catch { return }
+      if (m.id) subs.get(m.id)?.onMessage(m)
+    }
+    ws.onclose = () => {
+      ws = null
+      upAll(false)
+      if (subs.size) { retry = setTimeout(open, delay); delay = Math.min(delay * 2, 15000) }
+    }
+    ws.onerror = () => ws?.close()
+  }
+  return {
+    sub(msg, onMessage, onUp) {
+      const id = `s${++n}`
+      subs.set(id, { msg, onMessage, onUp })
+      clearTimeout(idle)
+      if (ws && ws.readyState === WebSocket.OPEN) { send({ op: 'sub', id, ...msg }); onUp?.(true) } else open()
+      return () => {
+        if (!subs.delete(id)) return
+        send({ op: 'unsub', id })
+        // keep the socket a little while after the last stream goes, so the next one (e.g. a symbol switch) reuses it
+        if (!subs.size) { clearTimeout(idle); idle = setTimeout(() => { if (!subs.size && ws) ws.close() }, 60000) }
+      }
+    },
+  }
+})()

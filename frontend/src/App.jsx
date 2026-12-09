@@ -1,5 +1,5 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { api, dayLong, hhmm, liveSpot, setAsOfDay, todayIST, useVisibleInterval, wsUrl } from './lib.js'
+import { api, dayLong, hhmm, liveSocket, liveSpot, setAsOfDay, todayIST, useVisibleInterval } from './lib.js'
 import { ReplayBar, daysFor } from './Replay.jsx'
 import ErrorBoundary from './ErrorBoundary.jsx'
 import { Icon } from './ui.jsx'
@@ -92,47 +92,27 @@ export default function App() {
   // live board: pushed over a WebSocket on every refresh (plus spot ticks); HTTP polling only while it's down
   const [wsUp, setWsUp] = useState(false)
   useEffect(() => {
-    if (replaying || !expiry) return
-    let ws = null, retry = null, alive = true, delay = 1000
-    const connect = () => {
-      if (!alive) return
-      ws = new WebSocket(wsUrl('/ws/board', { symbol, expiry }))
-      ws.onmessage = (ev) => {
-        let m
-        try { m = JSON.parse(ev.data) } catch { return }
-        if (m.type === 'board') {
-          const b = m.board
-          if (b.symbol !== symbol) return
-          if (b.expiry !== expiry) { setExpiry(b.expiry); return }
-          delay = 1000
-          setBoard(b)
-          setError(null)
-          setWsUp(true)
-        } else if (m.type === 'tick') {
-          liveSpot.set({ symbol, p: m.p, t: m.t })
-        } else if (m.type === 'error') {
-          setError(m.error)
-        } else if (m.type === 'loading') {
-          setWsUp(true) // pushed as soon as Dhan's queue reaches it; no need to poll meanwhile
-        }
+    // subscribe straight away, even before the expiry list arrives: no expiry = the nearest one,
+    // and the board tells us which it is (saves a full round trip on every symbol switch)
+    if (replaying) return
+    const unsub = liveSocket.sub({ kind: 'board', symbol, expiry }, (m) => {
+      if (m.type === 'board') {
+        const b = m.board
+        if (b.symbol !== symbol) return
+        if (expiry && b.expiry !== expiry) { setExpiry(b.expiry); return }
+        setBoard(b)
+        setError(null)
+        setWsUp(true)
+        if (!expiry) setExpiry(b.expiry)
+      } else if (m.type === 'tick') {
+        liveSpot.set({ symbol, p: m.p, t: m.t })
+      } else if (m.type === 'error') {
+        setError(m.error)
+      } else if (m.type === 'loading') {
+        setWsUp(true) // pushed as soon as Dhan's queue reaches it; no need to poll meanwhile
       }
-      ws.onclose = () => {
-        if (!alive) return
-        setWsUp(false)
-        retry = setTimeout(connect, delay)
-        delay = Math.min(delay * 2, 15000)
-      }
-      ws.onerror = () => ws.close()
-    }
-    connect()
-    return () => {
-      alive = false; clearTimeout(retry); setWsUp(false)
-      if (!ws) return
-      ws.onclose = ws.onmessage = ws.onerror = null
-      // closing a socket mid-handshake logs a browser warning; let it open, then close it
-      if (ws.readyState === WebSocket.CONNECTING) ws.onopen = () => ws.close()
-      else ws.close()
-    }
+    }, (up) => { if (!up) setWsUp(false) })
+    return () => { unsub(); setWsUp(false) }
   }, [symbol, expiry, replaying])
   useVisibleInterval(replaying || wsUp ? null : loadBoard, 5000) // eslint-disable-line react-hooks/exhaustive-deps
 
