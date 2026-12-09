@@ -117,6 +117,11 @@ async def board(symbol: str, expiry: str | None = None):
     return _json(await _guard(engine.board_json(symbol, expiry)))
 
 
+async def _after(delay: float, q: asyncio.Queue):
+    await asyncio.sleep(delay)
+    return await q.get()
+
+
 @app.websocket("/ws/board")
 async def board_ws(ws: WebSocket, symbol: str, expiry: str | None = None):
     """Pushes {"type":"board","board":{...}} whenever the board refreshes, and live spot as
@@ -132,17 +137,23 @@ async def board_ws(ws: WebSocket, symbol: str, expiry: str | None = None):
         except asyncio.TimeoutError:
             await ws.send_text('{"type":"loading"}')  # Dhan queue is busy; the board follows when ready
         tkey = (await engine.target(*key))[:2]
+    except (WebSocketDisconnect, RuntimeError):  # browser left (switched symbol / closed tab) during the first load
+        if "bq" in locals():
+            engine.unsubscribe(key, bq)
+        return
     except Exception as e:
         if "bq" in locals():
             engine.unsubscribe(key, bq)
-        await ws.send_text(dump({"type": "error", "error": getattr(e, "detail", None) or str(e) or type(e).__name__}))
-        await ws.close()
+        try:
+            await ws.send_text(dump({"type": "error", "error": getattr(e, "detail", None) or str(e) or type(e).__name__}))
+            await ws.close()
+        except (WebSocketDisconnect, RuntimeError):
+            pass
         return
     tq = engine.feed.listen(tkey)
     recv = asyncio.ensure_future(ws.receive())
     get_b = asyncio.ensure_future(bq.get())
     get_t = asyncio.ensure_future(tq.get())
-    last_tick = 0.0
     try:
         while True:
             done, _ = await asyncio.wait({recv, get_b, get_t}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
@@ -158,10 +169,10 @@ async def board_ws(ws: WebSocket, symbol: str, expiry: str | None = None):
                 get_b = asyncio.ensure_future(bq.get())
             if get_t in done:
                 p, t = get_t.result()
-                if time.time() - last_tick >= 0.25:
-                    last_tick = time.time()
-                    await ws.send_text(dump({"type": "tick", "p": p, "t": t}))
-                get_t = asyncio.ensure_future(tq.get())
+                await ws.send_text(dump({"type": "tick", "p": p, "t": t}))
+                # wait 0.25 s before taking the next tick: the queue keeps only the newest, so bursts are
+                # coalesced but the latest price is never lost (the old code dropped it)
+                get_t = asyncio.ensure_future(_after(0.25, tq))
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
@@ -216,8 +227,11 @@ async def ticks(ws: WebSocket, symbol: str, expiry: str | None = None):
     try:
         key = (await engine.target(symbol, expiry))[:2]
     except Exception as e:
-        await ws.send_json({"error": str(e)})
-        await ws.close()
+        try:
+            await ws.send_json({"error": str(e)})
+            await ws.close()
+        except (WebSocketDisconnect, RuntimeError):
+            pass
         return
     q = engine.feed.listen(key)
     try:
