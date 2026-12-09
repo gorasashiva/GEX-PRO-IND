@@ -1,0 +1,270 @@
+import { useEffect, useRef, useState } from 'react'
+import { createChart, CrosshairMode, LineStyle } from 'lightweight-charts'
+import { api, hhmm, hhmmss, inr, num, useVisibleInterval, wsUrl } from './lib.js'
+import { BalanceCard, GaugeCard } from './Dashboard.jsx'
+import { GexChain, GexGraph } from './Gex.jsx'
+
+const IST_OFFSET = 19800 // lightweight-charts renders UTC; shift epochs so the axis reads IST
+
+function ema(data, n) {
+  const k = 2 / (n + 1)
+  let prev = null
+  return data.map((c) => {
+    prev = prev == null ? c.close : c.close * k + prev * (1 - k)
+    return { time: c.time, value: +prev.toFixed(2) }
+  })
+}
+
+export default function ChartPage({ board, symbol }) {
+  const el = useRef(null)
+  const chart = useRef(null)
+  const series = useRef({})
+  const lines = useRef([])
+  const fitted = useRef(false)
+  const [interval, setIntervalMin] = useState(() => Number(localStorage.getItem('candleInt')) || 5)
+  const [showEma, setShowEma] = useState(true)
+  const [dock, setDock] = useState(() => localStorage.getItem('dock') || 'none')
+  const [legend, setLegend] = useState(null)
+  const [info, setInfo] = useState('')
+  const [err, setErr] = useState(null)
+
+  // create chart once
+  useEffect(() => {
+    const c = createChart(el.current, {
+      autoSize: true,
+      layout: { background: { color: 'transparent' }, textColor: '#9aa1b0', fontFamily: "'Geist Variable', Geist, sans-serif", fontSize: 12 },
+      grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
+      rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
+      timeScale: { borderColor: 'rgba(255,255,255,0.08)', timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      crosshair: { mode: CrosshairMode.Normal },
+    })
+    series.current.candles = c.addCandlestickSeries({
+      upColor: '#3ddc97', downColor: '#ff5d6c', borderVisible: false, wickUpColor: 'rgba(61,220,151,0.8)', wickDownColor: 'rgba(255,93,108,0.8)',
+      priceLineColor: '#ffd166', priceLineStyle: LineStyle.Dotted,
+    })
+    series.current.ema9 = c.addLineSeries({ color: '#7c9bff', lineWidth: 1, priceLineVisible: false, crosshairMarkerVisible: false })
+    series.current.ema21 = c.addLineSeries({ color: '#a78bfa', lineWidth: 1, priceLineVisible: false, crosshairMarkerVisible: false })
+    c.subscribeCrosshairMove((p) => {
+      const d = p?.seriesData?.get(series.current.candles)
+      setLegend(d || null)
+    })
+    chart.current = c
+    return () => { c.remove(); chart.current = null }
+  }, [])
+
+  // candles: REST history (live: last few sessions; replay: that one session, cut at the replayed moment)
+  const replayDay = board.replay ? board.session_day : null
+  const replayTs = board.replay ? board.ts : null
+  const expiry = board.expiry // MCX: the chart shows the future underlying this expiry
+  const [raw, setRaw] = useState([])
+  const loadRaw = useRef(null)
+  useEffect(() => {
+    let alive = true
+    fitted.current = false
+    setRaw([])
+    loadRaw.current = async () => {
+      try {
+        const r = await api('candles', { symbol, interval, day: replayDay, expiry })
+        if (alive) { setRaw(r); setErr(null) }
+      } catch (e) {
+        if (alive) setErr(e.message)
+      }
+    }
+    loadRaw.current()
+    return () => { alive = false; loadRaw.current = null }
+  }, [symbol, interval, replayDay, expiry])
+  // REST re-sync (ticks do the real-time part); also the fallback whenever the live feed is down
+  const [live, setLive] = useState({ state: 'off', p: null, t: null })
+  useVisibleInterval(replayDay ? null : () => loadRaw.current?.(), live.state === 'live' ? 60000 : 20000)
+
+  // chart-time bars + EMA state, mutated in place by ticks
+  const bars = useRef([])
+  const emas = useRef({ 9: [], 21: [] })
+  useEffect(() => {
+    if (!chart.current) return
+    const shown = replayTs ? raw.filter((c) => c.time <= replayTs) : raw
+    const data = shown.map((c) => ({ time: c.time + IST_OFFSET, open: c.open, high: c.high, low: c.low, close: c.close }))
+    bars.current = data
+    const e9 = ema(data, 9), e21 = ema(data, 21)
+    emas.current = { 9: e9.map((x) => x.value), 21: e21.map((x) => x.value) }
+    series.current.candles.setData(data)
+    series.current.ema9.setData(e9)
+    series.current.ema21.setData(e21)
+    if (!raw.length) return
+    const opts = { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' }
+    if (replayTs) {
+      setInfo(`${interval}m · replay ${new Date(replayTs * 1000).toLocaleDateString('en-US', opts)} · to ${hhmm(replayTs)}`)
+    } else {
+      const last = new Date(raw[raw.length - 1].time * 1000)
+      const sessions = new Set(raw.map((c) => new Date(c.time * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))).size
+      setInfo(`${interval}m · ${last.toLocaleDateString('en-US', opts)} · ${sessions} sessions`)
+    }
+    if (!fitted.current) {
+      // replay: frame the whole session so candles fill in left → right as it plays
+      const n = raw.length
+      chart.current.timeScale().setVisibleLogicalRange(
+        replayTs ? { from: -2, to: n + 6 } : { from: Math.max(0, n - Math.round(375 / interval) - 5), to: n + 6 })
+      fitted.current = true
+    }
+  }, [raw, replayTs, interval])
+
+  // live ticks over WebSocket → update the forming candle (or open the next one) and the EMAs
+  useEffect(() => {
+    if (replayDay) { setLive({ state: 'off', p: null, t: null }); return }
+    let ws = null, retry = null, alive = true, delay = 1000, lastPaint = 0
+    const span = interval * 60
+    const onTick = (p, t) => {
+      const data = bars.current
+      if (!data.length || !chart.current) return
+      const tt = Math.floor(t) + IST_OFFSET
+      let bar = data[data.length - 1]
+      if (tt < bar.time) return
+      if (tt < bar.time + span) {
+        bar.high = Math.max(bar.high, p); bar.low = Math.min(bar.low, p); bar.close = p
+      } else {
+        bar = { time: bar.time + Math.floor((tt - bar.time) / span) * span, open: p, high: p, low: p, close: p }
+        data.push(bar)
+      }
+      series.current.candles.update({ ...bar })
+      const i = data.length - 1
+      for (const n of [9, 21]) {
+        const arr = emas.current[n], k = 2 / (n + 1)
+        const prev = i > 0 && arr[i - 1] != null ? arr[i - 1] : p
+        arr[i] = +(p * k + prev * (1 - k)).toFixed(2)
+        series.current[`ema${n}`].update({ time: bar.time, value: arr[i] })
+      }
+      const now = performance.now()
+      if (now - lastPaint > 250) { lastPaint = now; setLive({ state: 'live', p, t }) }
+    }
+    const connect = () => {
+      if (!alive) return
+      setLive((l) => ({ ...l, state: 'connecting' }))
+      ws = new WebSocket(wsUrl('/ws/ticks', { symbol, expiry }))
+      ws.onopen = () => { delay = 1000; setLive((l) => ({ ...l, state: 'live' })) }
+      ws.onmessage = (ev) => {
+        let m
+        try { m = JSON.parse(ev.data) } catch { return }
+        if (m.p != null) onTick(m.p, m.t)
+        else if (m.error) setErr(m.error)
+      }
+      ws.onclose = () => {
+        if (!alive) return
+        setLive((l) => ({ ...l, state: 'offline' }))
+        retry = setTimeout(connect, delay)
+        delay = Math.min(delay * 2, 15000)
+      }
+      ws.onerror = () => ws.close()
+    }
+    connect()
+    return () => {
+      alive = false; clearTimeout(retry)
+      if (!ws) return
+      ws.onclose = ws.onmessage = ws.onerror = null
+      if (ws.readyState === WebSocket.CONNECTING) ws.onopen = () => ws.close()
+      else ws.close()
+    }
+  }, [symbol, interval, replayDay, expiry])
+
+  useEffect(() => {
+    series.current.ema9?.applyOptions({ visible: showEma })
+    series.current.ema21?.applyOptions({ visible: showEma })
+  }, [showEma])
+
+  // level lines
+  useEffect(() => {
+    const s = series.current.candles
+    if (!s || !board) return
+    lines.current.forEach((l) => s.removePriceLine(l))
+    lines.current = []
+    const lv = board.levels
+    const add = (price, color, title, style = LineStyle.Solid) =>
+      lines.current.push(s.createPriceLine({ price, color, lineWidth: 2, lineStyle: style, axisLabelVisible: true, title }))
+    if (lv.call_resistance) add(lv.call_resistance.strike, '#3ddc97', `CR ${inr(lv.call_resistance.gex)}`)
+    if (lv.put_support) add(lv.put_support.strike, '#ff5d6c', `PS ${inr(lv.put_support.gex)}`)
+    if (lv.hvl) add(lv.hvl, '#ffd166', 'HVL', LineStyle.Dashed)
+  }, [board])
+
+  const pickInterval = (v) => { localStorage.setItem('candleInt', v); setIntervalMin(v) }
+  const pickDock = (v) => { localStorage.setItem('dock', v); setDock(v) }
+
+  // Room to run: negative gamma → distance to the next level below; positive → next level above.
+  const neg = board.totals.regime === 'negative'
+  const above = board.ladder.filter((l) => l.level > board.spot) // sorted high → low
+  const below = board.ladder.filter((l) => l.level < board.spot)
+  const nearestAbove = above[above.length - 1]
+  const nearestBelow = below[0]
+  const target = neg ? nearestBelow : nearestAbove
+  const pts = target ? Math.abs(target.level - board.spot) : null
+  const fill = pts != null ? Math.min(28, Math.round((pts / (board.step * 8)) * 28)) : 0
+  const col = neg ? '#ff5d6c' : '#3ddc97'
+  const up = legend ? legend.close >= legend.open : true
+
+  return (
+    <div className="page" style={{ maxWidth: 'none' }}>
+      <div className="chart-shell">
+        <div className="chart-toolbar">
+          <select value={interval} onChange={(e) => pickInterval(Number(e.target.value))}>
+            {[1, 5, 15, 60].map((v) => <option key={v} value={v}>{v === 60 ? '1h' : `${v}m`}</option>)}
+          </select>
+          <button className="btn small" onClick={() => setShowEma(!showEma)}>＋ Indicators {showEma ? '· EMA 9/21' : ''}</button>
+          <span className="muted">{info}</span>
+          {!replayDay && (
+            <span className={`live-chip ${live.state}`} title={live.t ? `last tick ${hhmmss(live.t)} IST` : ''}>
+              <i />{live.state === 'live' ? 'LIVE' : live.state === 'connecting' ? 'CONNECTING' : 'OFFLINE · polling'}
+              {live.p != null && <b key={live.p} className="flash">{num(live.p, 2)}</b>}
+            </span>
+          )}
+          <span style={{ flex: 1 }} />
+          <span className="muted" style={{ fontSize: 13 }}>Dock</span>
+          <div className="pills">
+            {[['none', 'Chart only'], ['net', 'Net Gamma'], ['chain', 'GEX Chain'], ['graph', 'GEX Graph']].map(([k, l]) => (
+              <button key={k} className={`pill ${dock === k ? 'active' : ''}`} style={{ padding: '5px 12px', fontSize: 13 }} onClick={() => pickDock(k)}>{l}</button>
+            ))}
+          </div>
+          <button className="btn small" onClick={() => chart.current?.timeScale().fitContent()}>⟲ fit</button>
+        </div>
+        {err && <div className="err-banner" style={{ margin: 12 }}>Candles: {err}</div>}
+        <div className="chart-body">
+          <div className="chart-area">
+            <div ref={el} style={{ position: 'absolute', inset: 0 }} />
+            <div className="legend">
+              <div className="muted">{board.label || symbol} · {interval}m · IST</div>
+              {legend && (
+                <div className={up ? 'green' : 'red'}>
+                  <span className="muted">O</span> {num(legend.open, 2)} <span className="muted">H</span> {num(legend.high, 2)}{' '}
+                  <span className="muted">L</span> {num(legend.low, 2)} <span className="muted">C</span> {num(legend.close, 2)}
+                </div>
+              )}
+              {showEma && <div><span style={{ color: '#7c9bff' }}>EMA 9</span> · <span style={{ color: '#a78bfa' }}>EMA 21</span></div>}
+              {target && <div style={{ color: col }}>Room to Run · {target.name} {num(target.level)} · {num(pts, 1)} pts</div>}
+            </div>
+            <div className="rtr">
+              <div className="caps" style={{ fontSize: 11 }}>Room to run <span style={{ color: col, marginLeft: 6, padding: '1px 6px', background: neg ? 'rgba(255,93,108,0.15)' : 'rgba(61,220,151,0.15)', borderRadius: 4 }}>{neg ? '−GEX' : '+GEX'}</span></div>
+              <div className="big">{pts != null ? num(pts, 1) : '—'} <span className="caps" style={{ fontSize: 11 }}>pts</span></div>
+              <div className="ticks">{Array.from({ length: 28 }, (_, i) => <i key={i} style={i < fill ? { background: col } : undefined} />)}</div>
+              <div style={{ fontSize: 14 }}>{target ? <>{neg ? '▼' : '▲'} {target.name} <b style={{ color: col }}>{num(target.level)}</b></> : 'no level beyond price'}</div>
+            </div>
+            {nearestAbove && (
+              <div className="badge" style={{ top: 186 }}>▲ {above.length} above · {nearestAbove.name} <b>{num(nearestAbove.level)}</b></div>
+            )}
+            {nearestBelow && (
+              <div className="badge" style={{ bottom: 40 }}>▼ {below.length} below · {nearestBelow.name} <b>{num(nearestBelow.level)}</b></div>
+            )}
+          </div>
+          {dock !== 'none' && (
+            <div className="dock">
+              {dock === 'net' && (
+                <div className="grid" style={{ padding: 14 }}>
+                  <GaugeCard board={board} />
+                  <BalanceCard board={board} height={180} />
+                </div>
+              )}
+              {dock === 'chain' && <GexChain board={board} compact />}
+              {dock === 'graph' && <GexGraph board={board} compact />}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

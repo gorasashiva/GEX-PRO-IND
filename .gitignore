@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.ruff_cache/
+frontend/node_modules/
+frontend/dist/
+# recordings, settings and the Dhan token live here: never commit
+data/
+.env
+.DS_Store
+# local build output / reference screenshots
+GEX India.app/
+image*.png
+ios/**/xcuserdata/
+ios/**/*.xcuserstate

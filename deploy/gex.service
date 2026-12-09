@@ -1,0 +1,18 @@
+[Unit]
+Description=GEX India dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__/backend
+EnvironmentFile=__DIR__/.env
+# localhost only: Caddy is the public entry point (HTTPS + WebSocket proxy)
+ExecStart=__DIR__/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
