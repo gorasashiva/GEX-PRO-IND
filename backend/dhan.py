@@ -8,10 +8,12 @@ import logging
 import time
 from collections import deque
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
 BASE_URL = "https://api.dhan.co/v2"
+IST = ZoneInfo("Asia/Kolkata")
 OC_MIN_GAP = 3.6  # Dhan: 1 option-chain request every 3 s; sustained 3.35 s spacing still drew 805s, so keep margin
 DATA_MIN_GAP = 0.6  # spacing for chart/data requests (Dhan returns DH-904 when bursted)
 LTP_MIN_GAP = 1.1  # market-quote APIs: 1 request / second
@@ -191,8 +193,14 @@ class DhanClient:
     async def intraday(self, security_id: int, segment: str, interval: int, days: int = 5,
                        day: str | None = None, instrument: str = "INDEX") -> list[dict]:
         now = datetime.now()
-        frm = f"{day} 09:00:00" if day else (now - timedelta(days=days)).strftime("%Y-%m-%d 09:00:00")
-        to = f"{day} 23:59:59" if day else now.strftime("%Y-%m-%d %H:%M:%S")
+        if day:
+            # Dhan returns nothing for a range inside one date: ask for a window around it, keep that day below
+            d0 = datetime.fromisoformat(day)
+            frm = (d0 - timedelta(days=4)).strftime("%Y-%m-%d 09:00:00")
+            to = (d0 + timedelta(days=1)).strftime("%Y-%m-%d 09:00:00")
+        else:
+            frm = (now - timedelta(days=days)).strftime("%Y-%m-%d 09:00:00")
+            to = now.strftime("%Y-%m-%d %H:%M:%S")
         body = {
             "securityId": str(security_id),
             "exchangeSegment": segment,
@@ -207,6 +215,7 @@ class DhanClient:
         return [
             {"time": int(ts[i]), "open": d["open"][i], "high": d["high"][i], "low": d["low"][i], "close": d["close"][i]}
             for i in range(len(ts))
+            if not day or datetime.fromtimestamp(int(ts[i]), IST).date().isoformat() == day
         ]
 
     async def ltp(self, segment: str, security_ids: list[int]) -> dict[int, float]:
