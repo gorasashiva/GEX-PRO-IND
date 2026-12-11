@@ -15,6 +15,27 @@ function ema(data, n) {
   })
 }
 
+// Replay: finished candles as they were, and the candle in progress built only from what had traded by `ts`:
+// whole 1-minute bars so far, then the current minute from its open to the replayed price.
+function replayBars(raw, mins, span, ts, spot) {
+  const done = raw.filter((c) => c.time + span <= ts)
+  const cur = raw.find((c) => c.time <= ts && ts < c.time + span)
+  if (!cur) return done
+  let bar = null
+  const add = (o, h, l, c) => {
+    if (!bar) bar = { time: cur.time, open: o, high: h, low: l, close: c }
+    else { bar.high = Math.max(bar.high, h); bar.low = Math.min(bar.low, l); bar.close = c }
+  }
+  for (const m of mins) if (m.time >= cur.time && m.time + 60 <= ts) add(m.open, m.high, m.low, m.close)
+  const now = mins.find((m) => m.time <= ts && ts < m.time + 60 && m.time >= cur.time)
+  if (now) {
+    const p = spot != null ? Math.min(now.high, Math.max(now.low, spot)) : now.open
+    add(now.open, Math.max(now.open, p), Math.min(now.open, p), p)
+  }
+  if (!bar) add(cur.open, cur.open, cur.open, cur.open) // 1-minute data not loaded yet: just the open
+  return [...done, bar]
+}
+
 export default function ChartPage({ board, symbol }) {
   const el = useRef(null)
   const chart = useRef(null)
@@ -73,6 +94,17 @@ export default function ChartPage({ board, symbol }) {
     loadRaw.current()
     return () => { alive = false; loadRaw.current = null }
   }, [symbol, interval, replayDay, expiry])
+  // replay: 1-minute bars of the same session, to build the forming candle the way it traded
+  const [raw1, setRaw1] = useState([])
+  useEffect(() => {
+    setRaw1([])
+    if (!replayDay || interval === 1) return
+    let alive = true
+    api('candles', { symbol, interval: 1, day: replayDay, expiry }).then((r) => alive && setRaw1(r)).catch(() => {})
+    return () => { alive = false }
+  }, [symbol, interval, replayDay, expiry])
+  const replaySpot = board.replay ? board.spot : null
+
   // REST re-sync (ticks do the real-time part); also the fallback whenever the live feed is down
   const [live, setLive] = useState({ state: 'off', p: null, t: null })
   useVisibleInterval(replayDay ? null : () => loadRaw.current?.(), live.state === 'live' ? 60000 : 20000)
@@ -82,7 +114,7 @@ export default function ChartPage({ board, symbol }) {
   const emas = useRef({ 9: [], 21: [] })
   useEffect(() => {
     if (!chart.current) return
-    const shown = replayTs ? raw.filter((c) => c.time <= replayTs) : raw
+    const shown = replayTs ? replayBars(raw, interval === 1 ? raw : raw1, interval * 60, replayTs, replaySpot) : raw
     const data = shown.map((c) => ({ time: c.time + IST_OFFSET, open: c.open, high: c.high, low: c.low, close: c.close }))
     bars.current = data
     const e9 = ema(data, 9), e21 = ema(data, 21)
@@ -106,7 +138,7 @@ export default function ChartPage({ board, symbol }) {
         replayTs ? { from: -2, to: n + 6 } : { from: Math.max(0, n - Math.round(375 / interval) - 5), to: n + 6 })
       fitted.current = true
     }
-  }, [raw, replayTs, interval])
+  }, [raw, raw1, replayTs, replaySpot, interval])
 
   // live ticks over WebSocket → update the forming candle (or open the next one) and the EMAs
   useEffect(() => {
