@@ -156,10 +156,20 @@ export default function ChartPage({ board, symbol }) {
     lines.current.forEach((l) => s.removePriceLine(l))
     lines.current = []
     const lv = board.levels
-    const add = (price, color, title, style = LineStyle.Solid) =>
-      lines.current.push(s.createPriceLine({ price, color, lineWidth: 2, lineStyle: style, axisLabelVisible: true, title }))
-    if (lv.call_resistance) add(lv.call_resistance.strike, '#3ddc97', `CR ${inr(lv.call_resistance.gex)}`)
-    if (lv.put_support) add(lv.put_support.strike, '#ff5d6c', `PS ${inr(lv.put_support.gex)}`)
+    const add = (price, color, title, style = LineStyle.Solid, lineWidth = 2) =>
+      lines.current.push(s.createPriceLine({ price, color, lineWidth, lineStyle: style, axisLabelVisible: true, title }))
+    // CR: thickness = how much it stands out from the next-biggest call strike near price
+    // (big walls capped rallies more often in our data; a CR barely ahead of its neighbour is contested)
+    const near = (board.strikes || []).filter((k) => Math.abs(k.strike - board.spot) / board.spot <= 0.03)
+    if (lv.call_resistance) {
+      const others = near.filter((k) => k.strike !== lv.call_resistance.strike).map((k) => k.call_gex)
+      const second = others.length ? Math.max(...others) : 0
+      const x = second > 0 ? lv.call_resistance.gex / second : null
+      const w = x == null || x >= 2 ? 4 : x >= 1.4 ? 3 : 2
+      add(lv.call_resistance.strike, '#3ddc97', `CR ${inr(lv.call_resistance.gex)}${x ? ` · ${x.toFixed(1)}×` : ''}`, LineStyle.Solid, w)
+    }
+    // PS: thin + dotted, it hasn't acted as support in our data; a break has led to more downside
+    if (lv.put_support) add(lv.put_support.strike, '#ff5d6c', `PS ${inr(lv.put_support.gex)} · break = more ↓`, LineStyle.Dotted, 1)
     if (lv.hvl) add(lv.hvl, '#ffd166', 'HVL', LineStyle.Dashed)
   }, [board])
 
