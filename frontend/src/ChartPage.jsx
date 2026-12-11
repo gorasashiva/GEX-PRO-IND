@@ -227,6 +227,27 @@ export default function ChartPage({ board, symbol }) {
   const [hideIdea, setHideIdea] = useState(null)
 
   const pickInterval = (v) => { localStorage.setItem('candleInt', v); setIntervalMin(v) }
+  // dock width: drag the divider; kept between 24% and 70% of the chart, remembered
+  const [dockW, setDockW] = useState(() => Number(localStorage.getItem('dockW')) || 44)
+  const body = useRef(null)
+  const startDrag = (e) => {
+    e.preventDefault()
+    const box = body.current.getBoundingClientRect()
+    let w = dockW
+    const move = (ev) => {
+      w = Math.min(70, Math.max(24, ((box.right - ev.clientX) / box.width) * 100))
+      setDockW(w)
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      document.body.classList.remove('dragging-x')
+      localStorage.setItem('dockW', Math.round(w))
+    }
+    document.body.classList.add('dragging-x')
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
   const pickDock = (v) => { localStorage.setItem('dock', v); setDock(v) }
 
   // Room to run: negative gamma → distance to the next level below; positive → next level above.
@@ -266,7 +287,7 @@ export default function ChartPage({ board, symbol }) {
           <button className="btn small" onClick={() => chart.current?.timeScale().fitContent()}>⟲ fit</button>
         </div>
         {err && <div className="err-banner" style={{ margin: 12 }}>Candles: {err}</div>}
-        <div className="chart-body">
+        <div className="chart-body" ref={body}>
           <div className="chart-area">
             <div ref={el} style={{ position: 'absolute', inset: 0 }} />
             <div className="legend">
@@ -295,7 +316,11 @@ export default function ChartPage({ board, symbol }) {
             )}
           </div>
           {dock !== 'none' && (
-            <div className="dock">
+            <div className="dock-resizer" onPointerDown={startDrag} onDoubleClick={() => { setDockW(44); localStorage.setItem('dockW', 44) }}
+              title="Drag to resize · double-click to reset" />
+          )}
+          {dock !== 'none' && (
+            <div className="dock" style={{ width: `${dockW}%` }}>
               {dock === 'net' && (
                 <div className="grid" style={{ padding: 14 }}>
                   <GaugeCard board={board} />

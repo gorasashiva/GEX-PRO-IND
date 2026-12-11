@@ -71,6 +71,20 @@ function LivePrice({ board }) {
   return <Flash value={num(live ? p : board.spot, 2)} className="price-val" />
 }
 
+// overall call vs put GEX for this expiry, and which side is bigger
+function GexTotals({ board }) {
+  const c = board.totals.call_gex || 0, p = board.totals.put_gex || 0
+  const big = Math.max(c, p), small = Math.min(c, p)
+  const x = small > 0 ? big / small : null
+  return (
+    <span className="gex-totals">
+      <span title="Total call GEX"><i className="dot" style={{ background: 'var(--green)' }} />Calls <b className="num">{inr(c, { sym: false })}</b></span>
+      <span title="Total put GEX"><i className="dot" style={{ background: 'var(--red)' }} />Puts <b className="num">{inr(p, { sym: false })}</b></span>
+      {x != null && <span className={`gex-ratio ${c >= p ? 'green' : 'red'}`} title="Bigger side ÷ smaller side">{c >= p ? 'Calls' : 'Puts'} {x.toFixed(1)}×</span>}
+    </span>
+  )
+}
+
 function BoardHead({ board, title, note, expiries, expiry, setExpiry, onGear, template, cols, compact }) {
   return (
     <div className="board-head">
@@ -79,18 +93,13 @@ function BoardHead({ board, title, note, expiries, expiry, setExpiry, onGear, te
         <span className="board-title">{title}</span>
         {!compact && note && <span className="board-note">{note}</span>}
         <span style={{ flex: 1 }} />
-        {!compact && (
-          <>
-            <span className="num" style={{ fontSize: 19, whiteSpace: 'nowrap' }}>{inr(board.totals.call_gex, { sym: false })} <span className="dot" style={{ background: 'var(--green)' }} /></span>
-            <span className="num" style={{ fontSize: 19, marginLeft: 22, whiteSpace: 'nowrap' }}>{inr(board.totals.put_gex, { sym: false })} <span className="dot" style={{ background: 'var(--red)' }} /></span>
-            <span style={{ width: 30 }} />
-          </>
-        )}
+        {!compact && <GexTotals board={board} />}
         <span className="price-lbl">PRICE</span>
         <LivePrice board={board} />
         {!compact && expiries && <ExpiryNav expiries={expiries} expiry={expiry} onChange={setExpiry} />}
         {onGear && <button className="icon-btn" onClick={onGear} title="Strikes shown">{Icon.sliders}</button>}
       </div>
+      {compact && <div className="top sub"><GexTotals board={board} /></div>}
       <div className="cols" style={{ gridTemplateColumns: template }}>
         {cols.map(([l, align], i) => <div key={i} style={{ textAlign: align || 'center', padding: '0 10px' }}>{l}</div>)}
       </div>
