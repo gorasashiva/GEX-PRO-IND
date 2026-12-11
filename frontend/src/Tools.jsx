@@ -254,6 +254,10 @@ function TelegramCard() {
           <input type="checkbox" checked={a.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
           Send alerts
         </label>
+        <label className="toggle" style={{ marginBottom: 14 }}>
+          <input type="checkbox" checked={!!a.ideas_enabled} onChange={(e) => save({ ideas_enabled: e.target.checked })} />
+          Send trade ideas (GEX level shifts on NIFTY / SENSEX / BANKNIFTY expiry, after 11:30) and the 3:35 pm scorecard
+        </label>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button className="btn primary" disabled={busy} onClick={() => save({ ratio })}>Save</button>
           <button className="btn" disabled={busy || !a.configured} onClick={() => run(() => apiPost('alerts/test', {}))}>Send test message</button>

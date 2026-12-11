@@ -163,6 +163,27 @@ export default function ChartPage({ board, symbol }) {
     if (lv.hvl) add(lv.hvl, '#ffd166', 'HVL', LineStyle.Dashed)
   }, [board])
 
+  // trade ideas → arrows on the candle where each fired (shorts above the bar)
+  const ideas = board.ideas || []
+  const ideaKey = ideas.map((i) => `${i.id}:${i.r60 ?? ''}`).join(',')
+  useEffect(() => {
+    const s = series.current.candles
+    if (!s) return
+    const span = interval * 60
+    const marks = ideas.map((i) => {
+      const t = Math.floor((i.t + IST_OFFSET) / span) * span
+      const red = i.side === 'short'
+      return {
+        time: t, position: red ? 'aboveBar' : 'belowBar', shape: red ? 'arrowDown' : 'arrowUp',
+        color: i.tier === 1 ? (red ? '#ff5d6c' : '#3ddc97') : '#ffd166',
+        text: `T${i.tier}${i.strong ? "★" : ""} ${i.side}`,
+      }
+    }).sort((a, b) => a.time - b.time)
+    s.setMarkers(marks)
+  }, [ideaKey, interval, raw])
+  const lastIdea = ideas[ideas.length - 1]
+  const [hideIdea, setHideIdea] = useState(null)
+
   const pickInterval = (v) => { localStorage.setItem('candleInt', v); setIntervalMin(v) }
   const pickDock = (v) => { localStorage.setItem('dock', v); setDock(v) }
 
@@ -223,6 +244,7 @@ export default function ChartPage({ board, symbol }) {
               <div className="ticks">{Array.from({ length: 28 }, (_, i) => <i key={i} style={i < fill ? { background: col } : undefined} />)}</div>
               <div style={{ fontSize: 14 }}>{target ? <>{neg ? '▼' : '▲'} {target.name} <b style={{ color: col }}>{num(target.level)}</b></> : 'no level beyond price'}</div>
             </div>
+            {lastIdea && hideIdea !== lastIdea.id && <IdeaCard idea={lastIdea} count={ideas.length} onClose={() => setHideIdea(lastIdea.id)} />}
             {nearestAbove && (
               <div className="badge" style={{ top: 186 }}>▲ {above.length} above · {nearestAbove.name} <b>{num(nearestAbove.level)}</b></div>
             )}
@@ -244,6 +266,30 @@ export default function ChartPage({ board, symbol }) {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+function IdeaCard({ idea, count, onClose }) {
+  const res = idea.r60 ?? idea.r30
+  const done = idea.r60 != null
+  const col = idea.tier === 1 ? (idea.side === 'short' ? 'var(--red)' : 'var(--green)') : '#ffd166'
+  return (
+    <div className="idea-card" style={{ borderColor: col }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+        <b style={{ color: col }}>{idea.side === 'short' ? '▼' : '▲'} {idea.title}</b>
+        <button className="idea-x" onClick={onClose} title="hide">×</button>
+      </div>
+      <div className="muted" style={{ fontSize: 12 }}>
+        {idea.headline} · Tier {idea.tier}{idea.strong ? ' ★' : ''} · {hhmm(idea.t)} @ {num(idea.spot, 1)}{count > 1 ? ` · ${count} today` : ''}
+      </div>
+      <div style={{ marginTop: 6 }}>{idea.why}</div>
+      <div style={{ marginTop: 4 }}><span className="muted">Plan:</span> {idea.plan}</div>
+      {res != null && (
+        <div style={{ marginTop: 4 }} className={res > 0 ? 'green' : 'red'}>
+          {done ? '60 min' : '30 min'}: {res > 0 ? 'worked' : 'not yet'} ({res > 0 ? '+' : ''}{res.toFixed(2)}%)
+        </div>
+      )}
     </div>
   )
 }

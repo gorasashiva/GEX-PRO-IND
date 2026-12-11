@@ -13,6 +13,7 @@ from demo import DemoClient, _spot as demo_spot
 from dhan import DhanClient, client_id_from_token, token_expiry
 from feed import DemoFeed, DhanFeed
 from gex import compute_board, years_to_expiry
+from ideas import Ideas
 from mcx import McxContracts
 from store import Store
 
@@ -35,6 +36,7 @@ class Engine:
         self.settings = load_settings()
         self.store = Store()
         self.alerts = Alerts()
+        self.ideas = Ideas()
         self.client = None
         self.boards: dict[tuple[str, str], dict] = {}
         self.expiry_cache: dict[str, tuple[str, list[str]]] = {}
@@ -233,6 +235,7 @@ class Engine:
             self.store.save(board, src=self.mode)
         if self.mode == "live" and market_open(symbol):
             asyncio.get_running_loop().create_task(self._alert(board))
+            await self._idea(board)
         self.boards[(symbol, expiry)] = board
         self.errors.pop(symbol, None)
         return board
@@ -245,17 +248,68 @@ class Engine:
         except Exception as e:
             log.warning("alert check %s failed: %s", board.get("symbol"), e)
 
+    async def _idea(self, board: dict) -> None:
+        """Level-shift ideas (ideas.py): detected here so the board that triggers one already carries it."""
+        try:
+            sym = board["symbol"]
+            near = board["expiry"] == await self.nearest_expiry(sym)
+            step = INDICES[sym]["step"] or _strike_step(board["strikes"], board["spot"])
+            idea = self.ideas.observe(board, step, near)
+        except Exception as e:
+            log.warning("idea check %s failed: %s", board.get("symbol"), e)
+            return
+        if idea:
+            log.info("idea %s %s tier %s", idea["symbol"], idea["kind"], idea["tier"])
+            if self.settings.get("ideas_enabled", True) and self.alerts.configured():
+                asyncio.get_running_loop().create_task(self._send_idea(idea))
+
+    async def _send_idea(self, idea: dict) -> None:
+        try:
+            await self.alerts.send(self.settings, self.ideas.message(idea))
+            idea["sent"] = True
+            self.ideas._save()
+        except Exception as e:
+            self.alerts.last_error = str(e)
+            log.warning("idea not sent: %s", e)
+
+    async def ideas_reporter(self) -> None:
+        """After the index close: settle +30/+60 results and send the day's scorecard once."""
+        while True:
+            try:
+                now = datetime.now(IST)
+                day = now.date().isoformat()
+                if now.weekday() < 5 and now.time() >= dtime(15, 35) and not self.ideas.reports.get(day):
+                    for sym in {i["symbol"] for i in self.ideas.ideas if i["day"] == day}:
+                        last = [b for (s, _), b in self.boards.items() if s == sym
+                                and datetime.fromtimestamp(b["ts"], IST).date().isoformat() == day]
+                        if last:
+                            b = max(last, key=lambda x: x["ts"])
+                            self.ideas.update_outcomes(sym, b["spot"], b["ts"], final=True)
+                    text = self.ideas.scorecard(day)
+                    if text and self.mode == "live" and self.settings.get("ideas_enabled", True) and self.alerts.configured():
+                        await self.alerts.send(self.settings, text)
+                    self.ideas.reports[day] = True
+                    self.ideas._save()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("ideas scorecard failed: %s", e)
+            await asyncio.sleep(60)
+
     def alert_settings(self) -> dict:
         s = self.settings
         return {"enabled": bool(s.get("alerts_enabled")), "ratio": float(s.get("alert_ratio") or 2.0),
+                "ideas_enabled": bool(s.get("ideas_enabled", True)),
                 "configured": self.alerts.configured(), "recent": self.alerts.recent[-10:][::-1],
                 "last_error": self.alerts.last_error}
 
     def update_alert_settings(self, patch: dict) -> dict:
-        """On/off and ratio only (bot credentials come from the server's .env). No Dhan client rebuild."""
+        """On/off, ratio and level-shift ideas only (bot credentials come from the server's .env). No Dhan client rebuild."""
         s = self.settings
         if "enabled" in patch:
             s["alerts_enabled"] = bool(patch["enabled"])
+        if "ideas_enabled" in patch:
+            s["ideas_enabled"] = bool(patch["ideas_enabled"])
         if "ratio" in patch:
             r = float(patch["ratio"])
             if not 2 <= r <= 20:
@@ -466,6 +520,7 @@ class Engine:
             builders=builders,
             session=sampled,
             session_day=day,
+            ideas=self.ideas.for_day(sym, day, upto=now_ts if replay else None),
             session_range=[lo, hi],
             mode="replay" if replay else self.mode,
             market_open=False if replay else market_open(sym),

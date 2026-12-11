@@ -94,6 +94,8 @@ DEFAULT_SETTINGS = {
     # Bot token + chat ID live only in the server's .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID).
     "alerts_enabled": True,
     "alert_ratio": 2.0,
+    # Telegram + chart ideas from GEX level shifts (see backend/ideas.py).
+    "ideas_enabled": True,
 }
 
 

@@ -24,9 +24,11 @@ engine = Engine()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     task = asyncio.create_task(engine.run())
+    reporter = asyncio.create_task(engine.ideas_reporter())
     engine.start_feed()
     yield
     task.cancel()
+    reporter.cancel()
     await engine.stop_feed()
     await engine.client.close()
 
@@ -360,6 +362,11 @@ async def post_alerts(patch: dict):
         return engine.update_alert_settings(patch)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/ideas")
+async def get_ideas(symbol: str, day: str | None = None):
+    return engine.ideas.for_day(symbol, day or datetime.now(IST).date().isoformat())
 
 
 @app.post("/api/alerts/test")

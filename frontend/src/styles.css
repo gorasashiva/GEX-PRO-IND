@@ -364,3 +364,5 @@ input[type='checkbox'] { accent-color: var(--blue); width: 16px; height: 16px; p
 .login-card input { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--stroke-2); background: rgba(255,255,255,0.05); color: inherit; font: inherit; font-size: 16px; }
 .login-card input:focus { outline: 2px solid rgba(124,155,255,0.6); outline-offset: 1px; }
 .login-err { color: #ff7b8a; font-size: 13px; }
+.idea-card { position: absolute; left: 12px; bottom: 40px; z-index: 5; max-width: 360px; padding: 10px 14px; font-size: 13px; line-height: 1.45; border-radius: 12px; background: rgba(12,14,22,0.78); border: 1px solid; backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); }
+.idea-x { background: none; border: 0; color: var(--muted, #9aa1b0); font-size: 16px; cursor: pointer; line-height: 1; padding: 0 2px; }
