@@ -233,8 +233,18 @@ class Ideas:
 
     def for_day(self, symbol: str, day: str, upto: float | None = None) -> list[dict]:
         keep = ("id", "t", "tier", "strong", "kind", "side", "title", "headline", "why", "plan", "spot", "r30", "r60", "levels")
-        return [{k: i[k] for k in keep} for i in self.ideas
-                if i["symbol"] == symbol and i["day"] == day and (upto is None or i["t"] <= upto)]
+        out = []
+        for i in self.ideas:
+            if i["symbol"] != symbol or i["day"] != day or (upto is not None and i["t"] > upto):
+                continue
+            d = {k: i.get(k) for k in keep}
+            if upto is not None:  # replay: don't reveal results before the replayed clock gets there
+                if i["t"] + 1800 > upto:
+                    d["r30"] = None
+                if i["t"] + 3600 > upto:
+                    d["r60"] = None
+            out.append(d)
+        return out
 
     def scorecard(self, day: str) -> str | None:
         today = [i for i in self.ideas if i["day"] == day]
